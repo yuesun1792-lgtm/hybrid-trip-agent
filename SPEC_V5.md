@@ -1,5 +1,10 @@
 # EuroTrip Agent - V5 Spec: State-Based Planning And Candidate Discovery
 
+> **Historical design document — superseded as an implementation contract.**
+> This specification records an earlier design stage; its scope, invariants, and acceptance criteria do not describe the current runtime.
+> Use [current architecture](docs/current_architecture.md) and [README](README.md) for the implementation at `f82408d`.
+> Retained for design history; deeper consolidation is deferred.
+
 ## Goal
 
 Move the project from a single-shot form planner toward an interactive travel bot without

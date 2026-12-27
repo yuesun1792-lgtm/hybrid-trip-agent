@@ -1,5 +1,10 @@
 # EuroTrip Agent — V4 Spec: Grounded Travel Knowledge (RAG)
 
+> **Historical design document — superseded as an implementation contract.**
+> This specification records an earlier design stage; its scope, invariants, and acceptance criteria do not describe the current runtime.
+> Use [current architecture](docs/current_architecture.md) and [README](README.md) for the implementation at `f82408d`.
+> Retained for design history; deeper consolidation is deferred.
+
 ## Goal
 
 Replace the 4-entry toy data as the agent's source of *facts* with a real, retrievable

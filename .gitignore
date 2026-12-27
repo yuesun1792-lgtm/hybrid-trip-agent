@@ -18,6 +18,8 @@ env/
 # Environment variables / secrets
 .env
 .env.local
+.env.*
+!.env.example
 
 # Streamlit
 .streamlit/secrets.toml
@@ -37,3 +39,12 @@ data/knowledge_index.npz
 # Chat trajectories contain user messages and plans
 data/trajectories/
 data/evaluations/
+
+# Personal career material retained locally
+/docs/resume_project.md
+
+# Historical documents archived outside the repository
+/SPEC_V2.md
+/SPEC_V3.md
+/docs/architecture_review.md
+/docs/旅行 Agent 产品画像.md

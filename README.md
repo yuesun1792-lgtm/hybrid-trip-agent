@@ -1,55 +1,45 @@
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 # EuroTrip Agent
 
-A travel-planning app with a controlled workflow, English Wikivoyage retrieval,
-structured daily activities, OpenAI/Anthropic support and multilingual chat.
+A travel-planning prototype combining multi-turn conversation, evidence-backed destination comparison, structured itineraries, and state-aware revisions. A controlled workflow connects model providers, local retrieval, and a bounded MCP place-resolution node, with validation before committing plan versions.
 
-## Current architecture
+Built with **FastAPI, Pydantic, NumPy, OpenAI / Anthropic, MCP, and Streamlit**. This README describes the implementation at `f82408d`, with documentation and repository-hygiene updates.
 
-Specified and unspecified destinations use the same planner. Unspecified destinations
-first go through candidate discovery; all candidates receive a common overview analysis.
-Only selected destinations receive detailed research and a daily activity itinerary.
-Comparison-only requests skip itinerary generation. Revisions reuse the same capabilities,
-regenerate only affected scopes and commit a new version after validation.
+## Key engineering features
 
-See [current architecture](docs/current_architecture.md) for contracts, module boundaries,
-revision behavior, budgets, compatibility and limitations.
+| Feature | Implementation and evidence |
+| --- | --- |
+| Multi-turn planning | Shared creation/revision workflow; candidate overview before detailed research for selected destinations. [Scheduler](backend/app/planning/unified_planner.py) · [tests](tests/test_unified_planning.py) |
+| Model integration | OpenAI Responses and Anthropic Messages adapters, usage accounting, typed outputs, and explicit fallbacks. [Adapter](backend/app/llm/llm.py) · [mocked SDK tests](tests/test_llm.py) |
+| Retrieval and knowledge access | English Wikivoyage section chunks in a local `.npz` index, cosine vector retrieval, destination filtering, and a term-overlap fallback when embeddings are unavailable. [Retrieval](backend/app/rag/knowledge.py) · [index builder](scripts/build_index.py) |
+| Bounded MCP tools | Native model tool calls through a local stdio MCP client/server to Geoapify search and details. Tool allowlists, schema checks, scope checks, and call limits constrain execution. [Node](backend/app/places/place_resolution.py) · [client](backend/app/places/places_mcp_client.py) · [tests](tests/test_place_resolution.py) |
+| Structured plans and revisions | Stable day/activity/evidence IDs, scoped replacement, preservation constraints, validation, and optimistic version checks. [Revision](backend/app/planning/revision.py) · [validator](backend/app/planning/plan_validation.py) · [version store](backend/app/planning/plan_store.py) |
+| Execution tracing and budgets | JSON/JSONL trajectories, tool/model usage, errors, deadlines, call limits, and output-token reservations. [Runtime](backend/app/runtime/execution.py) · [tracing](backend/app/runtime/trajectory.py) · [tests](tests/test_trajectory.py) |
 
-Optional real place resolution uses a bounded model-directed MCP node with Geoapify:
-see [setup and verification](docs/place_resolution.md). Start with
-`python -m scripts.test_places --discover` (no keys/network required).
+## Architecture
 
-Read [MCP walkthrough](docs/mcp_walkthrough.md) for a conversation-to-code example.
-[Resume project notes](docs/resume_project.md) describe the implemented scope and limits.
-
-Multi-turn behavioral evaluation: `python -m scripts.eval_scenarios` (offline) or
-`python -m scripts.eval_scenarios --mode live --case paris_local_revision` (real API).
-See [scenario evaluation](docs/scenario_evaluation.md) for the 14 reference cases,
-assertions, reports, repeat runs and automation exit codes.
-
-```text
-backend/app/
-  main.py          # FastAPI entry point
-  config.py        # Shared configuration and project paths
-  conversation/    # Chat, state, intent routing and language
-  domain/          # Shared schemas, normalization and destination names
-  planning/        # Current planning workflow, revision, validation and storage
-  rag/             # Retrieval, reranking and discovery research
-  tool_calling/    # Tool implementations, schemas and execution
-  places/          # Place resolution, Geoapify and MCP client/server
-  llm/             # Model adapters, token usage and prompts
-  runtime/         # Execution budgets and trajectories
-  legacy/          # Earlier planners and compatibility adapters
-frontend/          # Streamlit UI and HTTP client
-scripts/           # Index building, evaluation and smoke-test entry points
-tests/             # Automated regression tests
+```mermaid
+flowchart TD
+    UI[Streamlit] --> API[FastAPI chat and plan APIs]
+    API --> State[Conversation state and task preparation]
+    State --> Planner[Unified planning and revision workflow]
+    Planner --> RAG[Local Wikivoyage retrieval]
+    Planner --> LLM[OpenAI or Anthropic adapter]
+    Planner --> Places[Optional bounded place node]
+    Places --> MCP[Local stdio MCP server]
+    MCP --> Geo[Geoapify search and details]
+    Planner --> Validate[Validate and commit plan version]
+    Validate --> Store[In-memory plan store]
+    Validate --> UI
+    Planner --> Trace[Execution budgets and JSON trajectories]
 ```
 
-The legacy `legacy/agent.py` is Anthropic-only; its behavior is unchanged; HTTP endpoints use the unified
-scheduler. Former fixed/ranked builders are compatibility adapters.
+Creation and revision share analysis, generation, and validation. Canonical planning state is separate from multilingual presentation. Local retrieval and simulated transport use the tool registry; MCP is implemented for optional place resolution, rather than every tool.
 
-See [directory organization](docs/directory_structure.md) for classification rules and the complete module map.
+## Quick start
 
-## Setup and run
+Use Python 3.12, matching the previously tracked development environment. From the repository root:
 
 ```bash
 python -m venv .venv
@@ -66,84 +56,32 @@ source .venv/bin/activate
 streamlit run frontend/streamlit_app.py
 ```
 
-API: `http://127.0.0.1:8000`, docs: `/docs`. Restart the backend after `.env` changes.
-The Streamlit page disables developer cache shortcuts and bypasses system proxies for
-its local backend requests. On macOS use Command+C for native browser copying.
+API: `http://127.0.0.1:8000`; interactive docs: `/docs`.
 
-## LLM configuration
+- Select `LLM_PROVIDER=openai` or `anthropic` in `.env`. Set the selected provider's key and model: `OPENAI_API_KEY` / `OPENAI_MODEL` or `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL`. OpenAI requires an explicit model available to your account.
+- Without a configured key, the workflow returns explicit fallback content and placeholders marked `needs_verification`; this is not real model-generated travel advice.
+- Optional place resolution requires `ENABLE_PLACE_RESOLUTION=true` and `GEOAPIFY_API_KEY`, alongside the selected model configuration. Real model and geographic calls may consume paid quota. See [MCP setup](docs/place_resolution.md).
+- Run bounds include `RUN_TIMEOUT_SECONDS`, `RUN_MAX_LLM_CALLS`, `RUN_MAX_TOOL_CALLS`, and `RUN_MAX_OUTPUT_TOKENS`. See [.env.example](.env.example) for defaults and network settings.
 
-OpenAI:
+To build the knowledge index separately:
 
-```dotenv
-LLM_PROVIDER=openai
-OPENAI_API_KEY=your_actual_api_key
-OPENAI_MODEL=gpt-5.4-mini
-LLM_TIMEOUT_SECONDS=30
-LLM_MAX_RETRIES=0
-LLM_TRUST_ENV=true
+```bash
+python scripts/build_index.py
 ```
 
-Anthropic is the default when `LLM_PROVIDER` is omitted:
+This fetches Wikivoyage content and downloads the embedding model when needed; it is not an offline smoke test. The generated `data/knowledge_index.npz` is ignored. Retrieval returns no corpus results until an index exists. Source URLs are retained for attribution; the builder identifies Wikivoyage content as CC BY-SA. Preserve applicable attribution and license terms when redistributing content.
 
-```dotenv
-LLM_PROVIDER=anthropic
-ANTHROPIC_API_KEY=your_actual_api_key
-ANTHROPIC_MODEL=claude-haiku-4-5-20251001
+## Example conversation and itinerary revision
+
+Submit an initial request (configured models may incur API charges):
+
+```bash
+curl -sS http://127.0.0.1:8000/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"计划三日巴黎游 美食 文化 时尚"}'
 ```
 
-Only the selected provider's key enables calls. Without a key the app still returns
-comparisons and structured placeholders marked `needs_verification`. OpenAI requires an
-explicit model available to your account and uses Responses API with `store=false`.
-
-`ENABLE_LLM_RAG_ENHANCEMENTS=false` disables dynamic discovery query research, not routing
-or itinerary writing. `LLM_TRUST_ENV=false` bypasses outbound proxies where a direct
-connection is appropriate. The deprecated `ENABLE_ANTHROPIC_AGENT` flag is not used by API.
-
-Optional OpenAI model-specific prices in USD per million tokens:
-
-```dotenv
-OPENAI_INPUT_PRICE_PER_MTOK=0.75
-OPENAI_OUTPUT_PRICE_PER_MTOK=4.50
-OPENAI_CACHE_READ_PRICE_PER_MTOK=0.075
-```
-
-Verify prices for the chosen model. Missing prices yield null cost estimates. Anthropic
-uses `LLM_*_PRICE_PER_MTOK`. OpenAI cached input is counted within total input and billed once.
-
-Run bounds (defaults):
-
-```dotenv
-RUN_TIMEOUT_SECONDS=180
-RUN_MAX_LLM_CALLS=12
-RUN_MAX_TOOL_CALLS=40
-RUN_MAX_OUTPUT_TOKENS=32000
-RAG_RESEARCH_MAX_ROUNDS=3
-RAG_RESEARCH_QUERIES_PER_ROUND=3
-RAG_RESEARCH_MAX_CANDIDATES=8
-```
-
-## API and examples
-
-`POST /chat` is the primary natural-language surface:
-
-```json
-{"message":"计划三日巴黎游 美食 文化 时尚"}
-```
-
-Other examples:
-
-- `从慕尼黑出发玩三天，预算900欧元，美食文化，火车，节奏适中，请推荐目的地并安排具体行程`
-- `先比较几个城市，美食文化` with `requested_output="options"`
-- `第二天下午换成购物，晚餐保留` with the previous `conversation_id`
-- `添加第二天下午的购物活动`
-
-`response_language="zh"` or another language code explicitly controls presentation.
-Language detection is heuristic. Numbers/dates preserve the conversation's language.
-Canonical city names and interests remain English; source excerpts and trace remain
-original. Non-English prose rendering uses an additional recorded LLM call. Without a
-configured LLM, full plan translation is unavailable and Chinese users receive a notice.
-
-For precise revisions:
+Use the returned `conversation_id` for a follow-up, such as “第二天下午换成购物，晚餐保留”. The workflow can ask for missing information before producing a plan. For precise targeting after a plan exists, use IDs and versions from the response:
 
 ```json
 {
@@ -166,51 +104,37 @@ For precise revisions:
 }
 ```
 
-`constraints_updates` supports fields such as destination, trip_length, start_date,
-budget and interests. Dates use ISO `YYYY-MM-DD`; budget and curated costs are in EUR.
-Unknown item prices, durations and locations remain null. Numerical estimates come from
-curated data/tools rather than model guesses.
+Replace example IDs and version numbers with actual values and send to `POST /chat`. Unaffected activities are retained; a valid revision commits a new version. Stale versions return `409`, invalid plans `422`, and exhausted run budgets `503`. Read canonical plans with `GET /plans/{plan_id}` or `?version=1`. `POST /plan` also accepts structured trip requests; see `/docs` for the schema.
 
-`POST /plan` keeps the structured `TripRequest` interface and accepts optional destination,
-candidate_destinations, requested_output and response_language. Debug APIs `/plan/candidates`
-and `/plan/ranked-candidates` use the same resolution/overview analysis rules.
+## Testing and evaluation
 
-Read canonical versions with `GET /plans/{plan_id}` or `?version=1`. Stale version conflicts
-return 409; invalid drafts return 422; exhausted execution budgets return 503. Plan/session
-storage is currently single-process memory, so restart loses history. Persisted trajectories
-are diagnostics and do not provide execution recovery.
-
-## Trajectory and verification
-
-Every chat response includes `run_id`, `planning_task` and `trajectory`. Download the latest
-JSON in Streamlit. The backend writes `<run_id>.traj.json` and incremental
-`<run_id>.events.jsonl` under `data/trajectories/`; override with `TRAJECTORY_DIR`.
-Credentials are redacted, user messages/evidence are included and files are Git-ignored.
-SDK call timing includes internal retries; individual SDK attempts are not observed.
+With dependencies already installed, offline checks are:
 
 ```bash
-# Offline tests; no real keys or model downloads used by fixtures
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p no:capture -q tests
-# Real configured-provider smoke tests (billable API calls)
-python -m scripts.test_llm
-python -m scripts.test_llm --chat
-python -m scripts.test_llm --chat --message '计划三日巴黎游 美食 文化 时尚' \
-  --revision-message '第二天下午换成购物，晚餐保留'
+python -m scripts.eval_scenarios --mode offline
+python -m scripts.test_places --discover
 ```
 
-The revision smoke checks versions and exact preservation of unaffected days/explicitly
-preserved activities. Missing credentials/model exit 2; fallback or failed checks exit 1.
+Test fixtures disable real provider credentials and embedding downloads. Offline scenarios use synthetic evidence and rule fallbacks; MCP discovery performs a local SDK/subprocess handshake without external service calls. These validate behavior and protocol integration, not live travel facts or model quality. No current test-pass count or performance improvement is asserted here.
 
-Build the English corpus index separately when needed:
+For a separately built corpus, `python scripts/eval_retrieval.py --k 5` reports destination recall by query difficulty; it may load/download an embedding model. [Scenario fixtures](evals/scenarios/core.json) and the [evaluation guide](docs/scenario_evaluation.md) document multi-turn assertions. Live scripts require credentials and may be billable; offline results do not establish live-service success.
 
-```bash
-python scripts/build_index.py
-```
+## Technical documentation
 
-## Practical limits
+- [Current architecture and revision contracts](docs/current_architecture.md)
+- [Place resolution, configuration, and verification](docs/place_resolution.md)
+- [MCP walkthrough](docs/mcp_walkthrough.md)
+- [Scenario evaluation](docs/scenario_evaluation.md)
+- [Directory map](docs/directory_structure.md)
 
-The system validates structure, identity, city/evidence consistency, preservation and
-estimated constraints. It does not prove factual entailment or verify live venue opening
-hours, reservations and travel connections. Activity statuses and validation warnings
-expose that uncertainty. External writes, MCP, LangGraph and multi-agent orchestration
-are extension points, not enabled features.
+[V4 design](SPEC_V4.md) and [V5 design](SPEC_V5.md) are historical background, not current implementation contracts. The legacy Anthropic-only agent is not the HTTP planning entry point.
+
+## Current limitations
+
+- Conversation and plan versions are stored in single-process memory; restarts lose history and multiple workers do not share state. Persisted trajectories are diagnostics, not execution recovery.
+- Retrieval uses a prebuilt local index. SQLite knowledge storage, BM25/RRF hybrid retrieval, and LangChain integration are not part of this version. Global LangGraph and multi-agent orchestration are not implemented.
+- Transport and curated cost estimates are not real-time prices or schedules. Unknown logistics remain unknown; structure and citation checks do not prove factual entailment, opening hours, booking availability, or travel feasibility.
+- MCP enriches a bounded number of new activities with provider-backed location records. Unresolved places remain explicit; place records do not make an activity factually confirmed. External writes and booking are not implemented.
+- Budgets are cooperative admission limits, not hard CPU cancellation or a guaranteed monetary ceiling. Translation can require an additional model call.
+- Trajectories contain user messages and evidence even though credential fields are redacted. Keep `.env`, generated traces, and evaluation outputs private; publish only reviewed, sanitized examples.

@@ -1,166 +1,61 @@
-# CLAUDE.md — EuroTrip Agent
+# EuroTrip Agent — Development Guide
 
-## Current architecture (2026-10-15)
+## Project and authoritative documentation
 
-Read `docs/current_architecture.md` and `README.md` first. They describe the current runtime;
-the V0–V6 notes and `docs/architecture_review.md` below are historical context.
+A FastAPI/Streamlit travel-planning prototype with a controlled multi-turn workflow, local Wikivoyage retrieval, OpenAI/Anthropic adapters, and optional MCP place resolution. This guide describes the published implementation at `f82408d`.
 
-The HTTP endpoints use one scheduler (`unified_planner.py`) for candidate discovery,
-confirmed cities and revisions. Canonical `Day`/`Activity` contracts, lightweight versus
-detailed analysis, targeted revision merging, validation, optimistic version commits,
-registered read-only tools, per-run budgets, multilingual presentation and trajectory
-are implemented. `fixed_itinerary.py`/`rag_plan_builder.py` are compatibility adapters.
-Committed business state stays separate from translated presentation. Plan/session
-storage is in-memory and single-process; JSON trajectories are diagnostics, not durable
-checkpoints. No LangChain/LangGraph/multi-agent runtime or database is added. An optional
-bounded native-tool-calling node resolves places through a local stdio MCP server backed
-by Geoapify; see `docs/place_resolution.md`. Existing RAG/mock transport stay local. The
-legacy Anthropic `agent.py` loop remains unchanged and is not used by HTTP planning.
+Read [README](README.md), [current architecture](docs/current_architecture.md), and [module boundaries](docs/directory_structure.md) before changing code. The architecture document defines the current planning and revision contracts. [MCP integration](docs/place_resolution.md) and [scenario evaluation](docs/scenario_evaluation.md) describe configuration and validation. `SPEC_V4.md` and `SPEC_V5.md` are historical design documents, not current implementation requirements.
 
-Validation: `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p no:capture -q tests`.
-Fixtures disable real credentials and model downloads; real-provider verification uses
-`python -m scripts.test_llm --chat [--revision-message '...']`.
+## Module boundaries
 
+- `backend/app/main.py`: FastAPI assembly and HTTP endpoints.
+- `conversation/`: conversation state, field extraction, intent routing, and language presentation.
+- `domain/`: shared schemas, normalization, and destination/place contracts.
+- `planning/`: task preparation, destination analysis, generation, revision, validation, rendering, and version storage.
+- `rag/`: local index retrieval, discovery, and retrieval research/reranking helpers.
+- `tool_calling/`: tool schemas, registry, execution, and local transport estimates.
+- `places/`: bounded place-resolution node, stdio MCP client/server, and Geoapify provider.
+- `llm/`: provider adapters, prompts, and usage accounting.
+- `runtime/`: execution budgets and trajectories.
+- `legacy/`: earlier implementations and compatibility adapters; check callers before removal.
+- `frontend/`, `scripts/`, `tests/`: Streamlit UI, indexing/evaluation tools, and regression tests.
 
-## Project purpose
+Backend module paths above are relative to `backend/app/` unless a full path is given.
 
-A learning-oriented project that builds a travel-planning agent one version at a time.
-The goal is to understand a real agent pipeline end to end:
-user input → an LLM that plans via tool calls → grounded structured output → frontend display.
+## Development conventions
 
-Build the feature first, review and refine later. Each version is a self-contained,
-verifiable chunk of work — not a stream of tiny edits.
+- HTTP creation and revision use `planning/unified_planner.py`; preserve the shared workflow rather than introducing another independent planner.
+- Keep stable day/activity/evidence IDs. Local revisions merge only affected scopes, preserve untouched records, and commit a new version only after validation.
+- Keep canonical planning state separate from translated presentation. Revisions use canonical version snapshots.
+- Take numerical costs and logistics from tools/data; leave unknown values unknown and make placeholders/fallbacks explicit.
+- Validate registered tool inputs and MCP scope/results. Preserve shared run budgets and trajectory accounting for model/tool calls.
+- Use explicit absolute Python imports. Keep shared contracts in `domain`, execution support in `runtime`, and business logic in its owning module.
 
-## Current status: V5 in progress (V4 complete), V6 chat endpoint already started
+## Testing and validation
 
-**⚠️ Working-tree state (2026-07-27):** V5.0–V5.3 and a first cut of V6 are implemented but
-**uncommitted** (`git status` shows large diffs + several untracked files), and
-`pytest tests/` currently has **6 failing tests** — mostly stale assertions and mock fixtures
-that haven't caught up with the RAG-first fallback behavior, not production regressions. See
-`docs/architecture_review.md` for the full trace, a concept-by-concept status table, a spec-vs-code
-diff, and a severity-ranked risk list. Read that file before starting new work on this branch —
-don't re-derive it.
+With dependencies installed, run from the repository root:
 
-- **V0** — rule-based planner: ranked destinations + itinerary.
-- **V1** — optional LLM explanation layer, with a deterministic fallback.
-- **V2** — Claude tool-use loop: the model decides when to call mock tools.
-- **V3** — the LLM drives planning itself: it selects destinations, gathers facts via tools,
-  and emits a structured `TripPlan` by calling a terminal `submit_trip_plan` tool. The
-  deterministic planner is demoted to an optional tool + the no-key fallback.
-- **Post-V3 addition** — `currency_tool.py`: a REAL tool (`convert_currency`) hitting the live
-  Frankfurter API. Proved that swapping a tool from mock data to a real API does not change the
-  agent loop. Wired in via `TripRequest.home_currency` + `estimated_cost_home`.
-- **V4 (complete)** — grounded knowledge via RAG: a real 22-destination Wikivoyage corpus
-  (`data/wikivoyage_sources.json`) + an in-memory retrieval tool (`search_travel_knowledge`) the
-  agent calls. See `SPEC_V4.md`.
-- **V5 (in progress, uncommitted)** — state-based planning and RAG candidate discovery, per
-  `SPEC_V5.md`:
-  - `PlanningState` / `CandidateDestination` / `EvidenceChunk` — normalized planning state
-    (`models.py`), independent of the request's origin (form, chat, or debug endpoint).
-  - `planning_engine.py` — thin boundary that turns a `TripRequest` into a `PlanningState` and
-    drives it through discovery → ranking → plan-building.
-  - `candidate_discovery.py` — RAG-only destination discovery (fixed template queries against
-    `search_travel_knowledge`, **not** agent-driven). Debug endpoint: `POST /plan/candidates`.
-  - `candidate_ranker.py` — constraint-aware scoring (hard: budget/transport; soft:
-    interests/taste; context: season) with a visible `score_breakdown`. Debug endpoint:
-    `POST /plan/ranked-candidates`.
-  - `rag_plan_builder.py` — builds the final `TripPlan` from ranked candidates, including
-    `tradeoff_summary`, `filtered_candidates`, and per-destination `citations`.
-  - `reranker.py` — LLM cross-encoder reranking (`rerank_travel_knowledge` tool) for the
-    `taste_profile` field, used by the LLM-agent path only.
-  - `main.py` now tries the RAG-ranked workflow **before** the deterministic planner whenever the
-    LLM agent path isn't used (no key, or `ENABLE_ANTHROPIC_AGENT=false`) — this supersedes the
-    old "no key → deterministic, no RAG" invariant below; the deterministic planner is now the
-    fallback of the fallback.
-  - **Known gaps** (see risk list in `docs/architecture_review.md`): `CandidateDestination.country`
-    is never populated (always renders "Unknown"); `rejected_destinations` is read but never
-    written anywhere (anti-repetition, V5.3, is not actually implemented); the LLM-agent path's
-    `submit_trip_plan` schema has no `citations`/`score_breakdown` fields, so only the RAG-ranked
-    workflow (not the agent path) returns them.
-- **V6 (started early, ahead of spec)** — `chat.py` + `POST /chat` + a Streamlit chat tab already
-  exist, even though `SPEC_V5.md` lists the chat endpoint under "Out of scope for V5.0" and
-  describes it as a later layer. It's a stateless, regex-based slot-filler (`extract_fields`) that
-  builds a `TripRequest` once all required fields are present, then calls the same RAG-ranked
-  planning engine as `/plan`. No persistent conversation storage — the client re-sends
-  `extracted_fields`/`conversation_id` every turn.
-
-## How V4 fits
-
-Retrieval is just another tool in the V3 loop. The agent calls `search_travel_knowledge` to
-ground its recommendations in real travel facts (season, safety, food, hikes, hidden gems)
-instead of relying on 4 toy JSON entries or its own memory.
-
-- Corpus is built offline by `scripts/build_index.py` (fetch Wikivoyage → chunk → embed → save).
-- The request path only loads and queries the prebuilt index — no fetching/embedding per request.
-- In-memory cosine similarity for now, isolated in `knowledge.py` so Chroma is a later drop-in.
-- Embeddings are local (`sentence-transformers`), no API key.
-- `data/knowledge_index.npz` is gitignored — a fresh clone must run `scripts/build_index.py`
-  once before RAG (agent tool or candidate discovery) returns anything; until then
-  `search_travel_knowledge` silently returns `[]` and everything falls back to the deterministic
-  planner.
-
-## How V5 fits
-
-V5 adds a second, non-agentic way to reach the same `TripPlan` schema: a fixed
-discover → rank → build workflow over the same knowledge index, so RAG-grounded plans are
-available on the no-key/no-agent path and from `/chat`, not only when the LLM agent runs.
-This is retrieval-augmented generation but **not** agentic RAG — the queries are hardcoded
-templates (`candidate_discovery.build_discovery_queries`), not model-chosen. Agentic RAG only
-exists in `agent.py`'s tool-use loop. Keep this distinction in mind: the two paths currently
-produce different levels of output richness (see "Known gaps" above), which is a real
-inconsistency to resolve, not a design decision to preserve.
-
-## Invariants that must hold
-
-- `agent.py` loop unchanged — every new capability so far is just another tool.
-- Numbers come from tools/data, never invented by the LLM.
-- App still works with no API key (RAG-ranked workflow first, deterministic planner as its
-  fallback — updated from the old V4 invariant, which assumed no-key meant no-RAG at all).
-- No agent frameworks (no LangChain/LangGraph). Hand-rolled loop + Anthropic SDK.
-- Response schema and frontend stay stable.
-
-## Constraints (current)
-
-- Mock/curated data plus a small number of real, free, no-key integrations:
-  Frankfurter (currency) and Wikivoyage (corpus, fetched at ingest). Embeddings run locally.
-- No database yet — `PlanningState` is a schema, not a persistence layer: it's rebuilt from the
-  request on every call, and the chat endpoint's "memory" is just the client echoing
-  `extracted_fields`/`conversation_id` back. A travel-fund / saved-trips / multi-turn-memory
-  layer would need a real store and doesn't exist yet.
-- No authentication, no persistence beyond the prebuilt index file.
-- No CI configuration in the repo — `pytest` must be run manually to know if the branch is green.
-
-## Architecture
-
-```text
-backend/app/
-  main.py          # FastAPI entry point
-  config.py        # Shared configuration and project paths
-  conversation/    # Chat, state, intent routing and language
-  domain/          # Shared schemas, normalization and destination names
-  planning/        # Current planning workflow, revision, validation and storage
-  rag/             # Retrieval, reranking and discovery research
-  tool_calling/    # Tool implementations, schemas and execution
-  places/          # Place resolution, Geoapify and MCP client/server
-  llm/             # Model adapters, token usage and prompts
-  runtime/         # Execution budgets and trajectories
-  legacy/          # Earlier planners and compatibility adapters
-frontend/          # Streamlit UI and HTTP client
-scripts/           # Index building, evaluation and smoke-test entry points
-tests/             # Automated regression tests
+```bash
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p no:capture -q tests
+python -m scripts.eval_scenarios --mode offline
+python -m scripts.test_places --discover
 ```
 
-See `docs/directory_structure.md` for module ownership and import paths.
+Test fixtures disable real provider credentials and embedding downloads. Offline scenarios use synthetic evidence and rule fallbacks. MCP discovery uses a local SDK/subprocess handshake without external service calls. These commands do not establish live model quality or travel-fact correctness; record actual commands, code revision, and results when reporting validation.
 
-## Roadmap
+Start the application with:
 
-- **V5 (current, uncommitted):** state-based planning, RAG candidate discovery/ranking,
-  taste-profile personalization, tradeoff explanations. See `SPEC_V5.md` and the "Known gaps"
-  above (country field, anti-repetition, agent-path citations) before treating V5 as done.
-- **V6 (started early):** the `/chat` endpoint exists; still missing from the original V6 scope:
-  persistent conversation storage (currently fully client-echoed) and any handling of a user
-  correcting/updating an already-filled field mid-conversation.
-- **Later (each its own layer):** map itinerary (geocoding + routing tool + map display,
-  Wanderlog-style), travel fund (persistence), multi-trip planning across a semester budget,
-  optional swap of the vector store to Chroma, a real plan-quality eval (not just retrieval
-  recall), and CI.
+```bash
+uvicorn backend.app.main:app --reload
+streamlit run frontend/streamlit_app.py
+```
+
+## Safety and configuration constraints
+
+- Keep real keys in ignored `.env` files. Configure only the selected provider's key/model; optional place resolution also requires Geoapify configuration. See [.env.example](.env.example).
+- Real-provider smoke tests, live scenarios, and Geoapify queries may consume paid quota. Index building fetches external content and may download the embedding model; do not treat it as an offline check.
+- Keep generated trajectories and evaluation reports private: they contain user messages and evidence despite credential-field redaction. Publish only reviewed, sanitized examples.
+- Session and plan history are single-process memory; trajectories are diagnostics, not durable checkpoints. Do not describe this version as providing persistent execution recovery.
+- Retrieval uses a prebuilt `.npz` index with vector search and a term-overlap fallback. SQLite, BM25/RRF hybrid retrieval, LangChain, global LangGraph, and multi-agent orchestration are not implemented in this version.
+- MCP is implemented for bounded place resolution; local retrieval and simulated transport remain on the tool registry. Location records do not verify opening hours, bookings, or travel feasibility. External writes are not implemented.
+- Run limits are cooperative admission controls, not hard CPU cancellation or a guaranteed monetary cap. Preserve source attribution and applicable license terms for retrieved content.
